@@ -1,0 +1,434 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>設計図ウォークスルー3D</title>
+<meta name="claude:search" content="設計図を3Dにした建物を歩いて見学するページ。W・A・S・Dで移動し、ドラッグで見回せる。丸い大ホール、会議室、図書室、研究室、小部屋があり、地図と上からの表示もある。">
+<style>
+/* layout: 全画面の3D表示に、操作パネルと地図を重ねる(常に暗色のHUD) */
+:root{--bg:#10151d;--panel:rgba(16,21,29,.78);--fg:#eef2f7;--mute:#a9b6c6;--accent:#93c5fd;color-scheme:dark}
+html,body{height:100%;background:var(--bg);color:var(--fg);overflow:hidden;font-family:system-ui,"Hiragino Sans","Noto Sans JP",sans-serif}
+#view{position:relative;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{display:block}
+.p{position:absolute;background:var(--panel);border-radius:8px;padding:8px 10px}
+#info{left:12px;top:12px;max-width:min(330px,56%)}
+#place{font-size:18px;font-weight:700}
+#help{color:var(--mute);font-size:12px;line-height:1.6}
+#map{right:12px;top:12px;width:min(320px,46%);padding:6px}
+#map canvas{width:100%}
+#bar{left:12px;right:12px;bottom:12px;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;background:none;padding:0}
+button{font:inherit;font-size:13px;color:var(--fg);background:var(--panel);border:1px solid #3b4a5e;border-radius:6px;padding:7px 11px;cursor:pointer}
+button:hover,button.on{border-color:var(--accent)}
+button:focus-visible{outline:2px solid var(--accent)}
+#pad{position:absolute;left:12px;bottom:110px;display:none;grid-template-columns:repeat(3,52px);gap:6px}
+#pad button{height:52px;touch-action:none}
+@media (pointer:coarse){#pad{display:grid}}
+#use{position:absolute;left:50%;bottom:64px;transform:translateX(-50%);font-size:15px;white-space:nowrap}
+#err{left:50%;top:50%;transform:translate(-50%,-50%);width:80%;max-width:360px}
+</style>
+<div id="view">
+  <div class="p" id="info"><div id="place">読み込み中…</div>
+    <div id="help">W A S D:移動 / Shift:速く<br>画面をクリック → マウスで見回す(Escで解除)<br>矢印キー ← → ↑ ↓ でも見回せます(移動中も可)<br>F:扉の開閉・座る/立つ</div></div>
+  <div class="p" id="map"><canvas id="mini" width="600" height="440" aria-label="地図"></canvas></div>
+  <div id="pad"><span></span><button data-k="KeyW">W</button><span></span><button data-k="KeyA">A</button><button data-k="KeyS">S</button><button data-k="KeyD">D</button></div>
+  <button id="use" hidden></button>
+  <div class="p" id="bar"></div>
+  <div class="p" id="err" hidden></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script>
+/*LAYOUT-START*/
+const S=146/549, OX=525.4, OY=287.7;            // 図面px → m
+const W=(px,py)=>[(px-OX)*S,(py-OY)*S];
+const HALL={x:478.5,y:213.2,r:110};
+const onHall=deg=>{const a=deg*Math.PI/180;return [HALL.x+HALL.r*Math.cos(a),HALL.y+HALL.r*Math.sin(a)]};
+const H_HALL=32,H_ROOM=5,H_COR=4.5;
+const walls=[];  // {a,b,y0,y1,solid}
+function wall(p,q,h,y0=0){const a=W(...p),b=W(...q);walls.push({a,b,y0,y1:h,solid:y0<1.5,hall:h===H_HALL})}
+const lintel=(p,q,h,from=3.6)=>wall(p,q,h,from);
+// 中央ホール(円)。3か所の通路口を開ける
+const openings=[[-12,7,H_COR],[78,100.5,H_COR],[140,156,H_COR]];
+let d=-12;
+openings.forEach((o,i)=>{
+  lintel(onHall(o[0]),onHall(o[1]),H_HALL,o[2]);
+  const next=i<2?openings[i+1][0]:348, n=Math.ceil((next-o[1])/5);
+  for(let k=0;k<n;k++) wall(onHall(o[1]+(next-o[1])*k/n),onHall(o[1]+(next-o[1])*(k+1)/n),H_HALL);
+});
+// 扉:壁をふさいで、中央に人一人分の開口を作る
+const DOOR_H=2.2, GAP=1.3, doors=[]; // n は部屋の内側の向き
+function doorway(p,q,h,n){
+  const dx=q[0]-p[0],dy=q[1]-p[1],l=Math.hypot(dx,dy),ux=dx/l,uy=dy/l,mx=(p[0]+q[0])/2,my=(p[1]+q[1])/2,g=GAP/2/S;
+  const a=[mx-ux*g,my-uy*g],b=[mx+ux*g,my+uy*g];
+  wall(p,a,h); wall(b,q,h); lintel(a,b,h,DOOR_H);
+  doors.push({a:W(...a),b:W(...b),n,open:0,target:0});
+}
+// 南の通路(会議室1・2への入口つき)
+const sw=onHall(100.5), se=onHall(78);
+wall(sw,[458.5,364],H_ROOM); doorway([458.5,364],[458.5,389],H_ROOM,[-1,0]); wall([458.5,389],[458.5,438],H_ROOM);
+wall(se,[501.5,361],H_ROOM); doorway([501.5,361],[501.5,388],H_ROOM,[1,0]); wall([501.5,388],[501.5,438],H_ROOM);
+wall([458.5,438],[501.5,438],H_ROOM);
+// 会議室1
+wall([383.7,343.4],[458.5,343.4],H_ROOM); wall([383.7,343.4],[383.7,438],H_ROOM); wall([383.7,438],[458.5,438],H_ROOM);
+// 会議室2
+wall([501.5,342.4],[547.4,342.4],H_ROOM); wall([547.4,342.4],[547.4,483],H_ROOM);
+wall([547.4,483],[501.5,483],H_ROOM); wall([501.5,483],[501.5,438],H_ROOM);
+// 南西の斜め通路と図書室
+wall(onHall(140),[343.4,346.4],H_COR); wall(onHall(156),[312.3,346.4],H_COR);
+wall([251,346.4],[312.3,346.4],H_ROOM); lintel([312.3,346.4],[343.4,346.4],H_ROOM); wall([343.4,346.4],[346.8,346.4],H_ROOM);
+wall([346.8,346.4],[346.8,480],H_ROOM); wall([346.8,480],[251,480],H_ROOM); wall([251,480],[251,346.4],H_ROOM);
+// 東の通路
+wall(onHall(-12),[713,190.8],H_COR);
+wall(onHall(7),[626.2,226.3],H_COR); wall([649.1,226.6],[713,226.8],H_COR);
+wall([626.2,226.3],[626.2,322.5],H_COR); wall([649.1,226.6],[649.1,322.5],H_COR);
+// 研究室
+wall([713,152],[800,152],H_ROOM); wall([800,152],[800,273.6],H_ROOM); wall([800,273.6],[713,273.6],H_ROOM);
+wall([713,273.6],[713,226.8],H_ROOM); doorway([713,226.8],[713,190.8],H_ROOM,[1,0]); wall([713,190.8],[713,152],H_ROOM);
+// 小部屋
+wall([601.2,322.5],[626.2,322.5],H_ROOM); doorway([626.2,322.5],[649.1,322.5],H_ROOM,[0,1]); wall([649.1,322.5],[691,322.5],H_ROOM);
+wall([691,322.5],[691,392],H_ROOM); wall([691,392],[601.2,392],H_ROOM); wall([601.2,392],[601.2,322.5],H_ROOM);
+
+// 扉の当たり判定。閉じている間は開口をふさぎ、開くと扉板の位置に移る
+function doorSegments(){return doors.map(d=>{
+  if(d.open<.85) return {a:d.a,b:d.b,solid:true};
+  const w=Math.hypot(d.b[0]-d.a[0],d.b[1]-d.a[1]);
+  return {a:d.a,b:[d.a[0]+d.n[0]*w,d.a[1]+d.n[1]*w],solid:true}})}
+const R=0.3;
+const blocks=[]; // 家具の当たり判定 [x0,z0,x1,z1]
+function collide(p){
+  for(let it=0;it<3;it++){
+    for(const w of walls.concat(doorSegments())){ if(!w.solid) continue;
+      const [ax,az]=w.a,[bx,bz]=w.b,dx=bx-ax,dz=bz-az;
+      const t=Math.max(0,Math.min(1,((p.x-ax)*dx+(p.z-az)*dz)/(dx*dx+dz*dz)));
+      const ex=p.x-ax-dx*t,ez=p.z-az-dz*t,l=Math.hypot(ex,ez),m=R+0.15;
+      if(l<m&&l>1e-6){p.x+=ex/l*(m-l);p.z+=ez/l*(m-l)}
+    }
+    for(const b of blocks){
+      const x0=b[0]-R,z0=b[1]-R,x1=b[2]+R,z1=b[3]+R;
+      if(p.x>x0&&p.x<x1&&p.z>z0&&p.z<z1){
+        const m=Math.min(p.x-x0,x1-p.x,p.z-z0,z1-p.z);
+        if(m===p.x-x0)p.x=x0;else if(m===x1-p.x)p.x=x1;else if(m===p.z-z0)p.z=z0;else p.z=z1;
+      }
+    }
+  }
+}
+/*LAYOUT-END*/
+const view=document.getElementById('view'), err=document.getElementById('err');
+function fail(m){err.textContent=m;err.hidden=false;document.getElementById('place').textContent='表示できません'}
+if(!window.THREE) fail('3Dの部品を読み込めませんでした。通信状態を確認して、ページを開き直してください。');
+else try{start()}catch(e){fail('この端末では3D表示を開始できませんでした。パソコンのChromeやEdgeで開いてください。('+e.message+')')}
+
+function start(){
+const T=THREE;
+const renderer=new T.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.25));
+renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=.9;
+view.prepend(renderer.domElement);
+const scene=new T.Scene(); scene.background=new T.Color(0x05070a);
+const cam=new T.PerspectiveCamera(72,1,0.1,600); cam.rotation.order='YXZ';
+
+let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+function tex(w,h,draw,rx=1,ry=1){const c=document.createElement('canvas');c.width=w;c.height=h;draw(c.getContext('2d'),w,h);
+  const t=new T.CanvasTexture(c);t.colorSpace=T.SRGBColorSpace;t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(rx,ry);t.anisotropy=4;return t}
+const noise=(g,w,h,n,a)=>{for(let i=0;i<n;i++){g.fillStyle=`rgba(${Math.random()<.5?0:255},${Math.random()<.5?0:255},128,${a})`;g.fillRect(Math.random()*w,Math.random()*h,2,2)}};
+const wood=tex(512,512,(g,w,h)=>{for(let r=0;r<8;r++){let x=-Math.random()*200;while(x<w){const l=180+Math.random()*200;
+  g.fillStyle=`hsl(${28+Math.random()*7},42%,${40+Math.random()*12}%)`;g.fillRect(x,r*64,l,64);g.fillStyle='rgba(40,20,5,.5)';g.fillRect(x,r*64,2,64);x+=l}
+  g.fillRect(0,r*64,w,2)}noise(g,w,h,5000,.06)});
+const carpet=c=>tex(256,256,(g,w,h)=>{g.fillStyle=c;g.fillRect(0,0,w,h);noise(g,w,h,9000,.09)});
+const tile=(c,line)=>tex(256,256,(g,w,h)=>{g.fillStyle=c;g.fillRect(0,0,w,h);noise(g,w,h,2500,.04);g.strokeStyle=line;g.lineWidth=3;g.strokeRect(0,0,w,h)});
+const std=(o)=>{const p=Object.assign({},o);delete p.roughness;delete p.metalness;return new T.MeshLambertMaterial(p)}; // 軽い材質
+const plaster=std({map:tex(256,256,(g,w,h)=>{g.fillStyle='#a8a397';g.fillRect(0,0,w,h);noise(g,w,h,4000,.035)}),roughness:.95});
+const trim=std({color:0x5b4634,roughness:.6});
+const ceilTex=tile('#8f8d87','#66645f'); ceilTex.repeat.set(.6,.6);
+const ceilMat=std({map:ceilTex,side:T.DoubleSide,emissive:0x050505,roughness:1});
+
+const world=new T.Group(), ceil=new T.Group(); scene.add(world,ceil);
+function box(w,h,dp,mat,x,y,z,ry=0,parent=world){const m=new T.Mesh(new T.BoxGeometry(w,h,dp),mat);m.position.set(x,y,z);m.rotation.y=ry;parent.add(m);return m}
+const mat=(c,o)=>std(Object.assign({color:c},o));
+
+// 地面(150m×150m)
+const ground=tile('#2c2e31','#1f2123'); ground.repeat.set(50,50);
+const g=new T.Mesh(new T.PlaneGeometry(150,150),std({map:ground}));g.rotation.x=-Math.PI/2;g.position.y=-.03;world.add(g);
+
+// 石の質感(落ち着いた灰色。模様は控えめ)
+function rockTex(rx,ry){return tex(512,512,(g,w,h)=>{g.fillStyle='#86888b';g.fillRect(0,0,w,h);
+  for(let i=0;i<90;i++){const v=118+rnd()*34;g.fillStyle=`rgba(${v},${v},${v+3},.22)`;g.beginPath();g.ellipse(rnd()*w,rnd()*h,20+rnd()*45,14+rnd()*30,rnd()*3,0,7);g.fill()}
+  noise(g,w,h,2500,.04)},rx,ry)}
+const stoneDark=mat(0x55565a);
+// 通路と部屋の壁
+for(const w of walls){
+  if(w.hall) continue; // ホールの壁は下でまとめて作る
+  const [ax,az]=w.a,[bx,bz]=w.b,len=Math.hypot(bx-ax,bz-az),ry=-Math.atan2(bz-az,bx-ax),h=w.y1-w.y0;
+  const geo=new T.BoxGeometry(len+.3,h,.3),uv=geo.attributes.uv;
+  for(let i=0;i<uv.count;i++)uv.setXY(i,uv.getX(i)*len/4,uv.getY(i)*h/4);
+  const m=new T.Mesh(geo,plaster);m.position.set((ax+bx)/2,w.y0+h/2,(az+bz)/2);m.rotation.y=ry;world.add(m);
+  if(w.y0===0) box(len+.32,.25,.38,trim,m.position.x,.125,m.position.z,ry);
+}
+// 中央ホール:でこぼこした岩の壁(1つの形状にまとめて軽くする)
+{const [hx,hz]=W(HALL.x,HALL.y), RH=HALL.r*S;
+ // 通路口の角度は必ず分割線にする
+ const marks=[-12,7,78,100.5,140,156,348], angs=[];
+ for(let i=0;i<marks.length-1;i++){const n=Math.ceil((marks[i+1]-marks[i])/3.5);for(let k=0;k<n;k++)angs.push(marks[i]+(marks[i+1]-marks[i])*k/n)}
+ angs.push(348);
+ const ys=[0,1.5,3,H_COR];for(let y=H_COR+1.7;y<H_HALL-.5;y+=1.7)ys.push(y);ys.push(H_HALL);
+ const open=a=>openings.some(o=>{const d=((a-o[0])%360+360)%360;return d<o[1]-o[0]});
+ const edge=a=>openings.some(o=>[o[0],o[1]].some(e=>Math.abs((((a-e)%360)+540)%360-180)<.01));
+ const grid=angs.map((a,i)=>ys.map(y=>{
+   const flatHere=(edge(a)&&y<=H_COR), bump=flatHere?0:rnd()*(y<3?.15:.3);
+   const jy=(y===0||y===H_HALL||y===H_COR)?0:(rnd()-.5)*.25, t=a*Math.PI/180, r=RH-.1-bump;
+   return [hx+Math.cos(t)*r, y+jy, hz+Math.sin(t)*r, a*RH*Math.PI/180/7, (y+jy)/7]}));
+ grid[grid.length-1]=grid[0].map(v=>[v[0],v[1],v[2],(348)*RH*Math.PI/180/7,v[4]]); // 一周をつなぐ
+ const pos=[],uvs=[];
+ const tri=(...v)=>v.forEach(p=>{pos.push(p[0],p[1],p[2]);uvs.push(p[3],p[4])});
+ for(let i=0;i<angs.length-1;i++)for(let j=0;j<ys.length-1;j++){
+   if(ys[j]<H_COR&&open((angs[i]+angs[i+1])/2))continue;
+   const a=grid[i][j],b=grid[i+1][j],c=grid[i+1][j+1],d=grid[i][j+1];tri(a,b,c);tri(a,c,d)}
+ const geo=new T.BufferGeometry();geo.setAttribute('position',new T.Float32BufferAttribute(pos,3));geo.setAttribute('uv',new T.Float32BufferAttribute(uvs,2));geo.computeVertexNormals();
+ world.add(new T.Mesh(geo,std({map:rockTex(1,1),side:T.DoubleSide,flatShading:true})))}
+
+// 床と天井(図面px座標の多角形)
+function flat(pts,y,material,parent,uvScale){
+  const s=new T.Shape(pts.map(p=>{const [x,z]=W(...p);return new T.Vector2(x,z)}));
+  const geo=new T.ShapeGeometry(s);geo.rotateX(Math.PI/2);
+  const uv=geo.attributes.uv;for(let i=0;i<uv.count;i++)uv.setXY(i,uv.getX(i)*uvScale,uv.getY(i)*uvScale);
+  const m=new T.Mesh(geo,material);m.position.y=y;parent.add(m);return m}
+const floorMat=(t,rough)=>std({map:t,side:T.DoubleSide,roughness:rough});
+const rect=(x0,y0,x1,y1)=>[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
+const hallPts=[];for(let a=0;a<360;a+=4)hallPts.push(onHall(a));
+const cor=floorMat(tile('#b9b4aa','#8d887f'),.35);
+const areas=[
+ {n:'中央ホール',p:hallPts,h:H_HALL,f:std({map:rockTex(.5,.5),color:0x8c9096,side:T.DoubleSide})},
+ {n:'南の通路',p:[onHall(100.5),[458.5,438],[501.5,438],onHall(78),onHall(89)],h:H_COR,f:cor},
+ {n:'南西の通路',p:[onHall(156),[312.3,346.4],[343.4,346.4],onHall(140),onHall(148)],h:H_COR,f:cor},
+ {n:'東の通路',p:[onHall(-12),[713,190.8],[713,226.8],[649.1,226.6],[626.2,226.3],onHall(7),onHall(-3)],h:H_COR,f:cor},
+ {n:'小部屋への通路',p:rect(626.2,226.4,649.1,322.5),h:H_COR,f:cor},
+ {n:'会議室１',p:rect(383.7,343.4,458.5,438),h:H_ROOM,f:floorMat(carpet('#3f5a7a'),1)},
+ {n:'会議室２',p:rect(501.5,342.4,547.4,483),h:H_ROOM,f:floorMat(carpet('#4d6b5f'),1)},
+ {n:'図書室',p:rect(251,346.4,346.8,480),h:H_ROOM,f:floorMat(wood,.4)},
+ {n:'研究室',p:rect(713,152,800,273.6),h:H_ROOM,f:floorMat(tile('#e4e8ea','#aeb6bb'),.2)},
+ {n:'小部屋',p:rect(601.2,322.5,691,392),h:H_ROOM,f:floorMat(wood,.4)}];
+areas.forEach((a,i)=>{flat(a.p,i*.001,a.f,world,.25);flat(a.p,a.h-i*.002,i?ceilMat:std({map:rockTex(.4,.4),side:T.DoubleSide}),ceil,.25);a.w=a.p.map(p=>W(...p))});
+
+// 照明器具。実際の光源は近い器具に割り当てる(軽量化)
+const lamps=[];
+const glow=new T.MeshBasicMaterial({color:0xb89a6a,toneMapped:false});
+function lamp(x,z,h,power,round){
+  if(round){const m=new T.Mesh(new T.CylinderGeometry(.9,.9,.15,24),glow);m.position.set(x,h-.1,z);ceil.add(m)}
+  else{box(2.4,.08,1,glow,x,h-.06,z,0,ceil);box(2.6,.06,1.2,mat(0x8a8f96),x,h-.02,z,0,ceil)}
+  lamps.push({x,y:round?8:h-.7,z,power})}
+function grid(x0,y0,x1,y1,nx,ny){for(let i=0;i<nx;i++)for(let j=0;j<ny;j++){const [x,z]=W(x0+(x1-x0)*(i+.5)/nx,y0+(y1-y0)*(j+.5)/ny);lamp(x,z,H_ROOM,24)}}
+grid(383.7,343.4,458.5,438,2,2);grid(501.5,342.4,547.4,483,1,3);grid(251,346.4,346.8,480,2,2);grid(713,152,800,273.6,2,2);grid(601.2,322.5,691,392,2,1);
+const along=(p,q,n)=>{for(let i=0;i<n;i++){const t=(i+.5)/n,[x,z]=W(p[0]+(q[0]-p[0])*t,p[1]+(q[1]-p[1])*t);lamp(x,z,H_COR,10)}};
+along([480,322],[480,438],4);along([385,272],[328,346],3);along([588,208],[713,209],4);along([637.6,226],[637.6,322],3);
+const [cx,cz]=W(HALL.x,HALL.y);
+// ホールは簡素な吊り電灯
+const iron=mat(0x1c1d20);
+const hallGlow=new T.MeshBasicMaterial({color:0xd5dbe4,toneMapped:false});
+const discGeo=new T.CylinderGeometry(.9,.9,.15,20);
+for(let i=0;i<6;i++){const a=i/6*Math.PI*2,m=new T.Mesh(discGeo,hallGlow);m.position.set(cx+Math.cos(a)*18,H_HALL-.1,cz+Math.sin(a)*18);ceil.add(m)}
+// 光源は固定して常に点灯(位置を移し替えないので、離れても消えない)
+const hemi=new T.HemisphereLight(0xc4ccd8,0x57504a,.9);scene.add(hemi);
+function light(x,y,z,color,power,dist){const l=new T.PointLight(color,power,dist,1.4);l.position.set(x,y,z);scene.add(l)}
+const lightAt=(px,py,y,power,dist)=>{const [x,z]=W(px,py);light(x,y,z,0xffd9a0,power,dist)};
+// 部屋
+lightAt(421,391,4.2,28,24);lightAt(524.5,413,4.2,28,28);lightAt(299,413,4.2,32,30);lightAt(756,213,4.2,28,30);lightAt(646,357,4.2,26,24);
+// 通路
+lightAt(480,380,3.8,14,22);lightAt(355,310,3.8,14,22);lightAt(637.6,240,3.8,18,30);
+// 中央ホール
+for(const a of[30,150,270])light(cx+Math.cos(a*Math.PI/180)*14,11,cz+Math.sin(a*Math.PI/180)*14,0xdfe6f0,75,55);
+
+// 影(家具の下の接地感)
+const shadowTex=tex(128,128,(g)=>{const r=g.createRadialGradient(64,64,10,64,64,64);r.addColorStop(0,'rgba(0,0,0,.45)');r.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=r;g.fillRect(0,0,128,128)});
+const shadowMat=new T.MeshBasicMaterial({map:shadowTex,transparent:true,depthWrite:false});
+function shadow(x,z,w,d){const m=new T.Mesh(new T.PlaneGeometry(w,d),shadowMat);m.rotation.x=-Math.PI/2;m.position.set(x,.02,z);world.add(m)}
+const block=(x,z,w,d)=>blocks.push([x-w/2,z-d/2,x+w/2,z+d/2]);
+
+const oak=std({map:wood}), dark=mat(0x2b2f36), metal=mat(0xb8bec6);
+const seats=[]; // 座れる場所 {x,z,yaw:座ったときの向き,eye:目の高さ}
+const seat=(x,z,yaw)=>seats.push({x,z,yaw,eye:1.2});
+function chair(x,z,ry,color=0x394b63){seat(x,z,ry);const c=new T.Group();c.position.set(x,0,z);c.rotation.y=ry;const f=mat(color);
+  box(.65,.1,.65,f,0,.5,0,0,c);box(.65,.75,.08,f,0,.95,.3,0,c);box(.4,.45,.4,dark,0,.23,0,0,c);world.add(c);shadow(x,z,1.3,1.3);block(x,z,.6,.6)}
+function table(x,z,w,d,top=oak){box(w,.1,d,top,x,.78,z);for(const sx of[-1,1])for(const sz of[-1,1])box(.12,.75,.12,metal,x+sx*(w/2-.2),.375,z+sz*(d/2-.2));shadow(x,z,w*1.4,d*1.4);block(x,z,w,d)}
+function screen(x,y,z,w,h,tilt,title,sub){const grp=new T.Group();grp.position.set(x,y,z);grp.rotation.x=tilt;world.add(grp);const t=tex(1024,Math.round(1024*h/w),(g,W_,H_)=>{const gr=g.createLinearGradient(0,0,W_,H_);gr.addColorStop(0,'#10315c');gr.addColorStop(1,'#1d6f8f');g.fillStyle=gr;g.fillRect(0,0,W_,H_);
+    g.fillStyle='#fff';g.textAlign='center';g.textBaseline='middle';g.font=`bold ${H_*.22}px sans-serif`;g.fillText(title,W_/2,H_*.42);g.font=`${H_*.1}px sans-serif`;g.fillStyle='#bfe3ff';g.fillText(sub,W_/2,H_*.68)});
+  box(w+.3,h+.3,.15,dark,0,0,0,0,grp);const p=new T.Mesh(new T.PlaneGeometry(w,h),new T.MeshBasicMaterial({map:t,toneMapped:false}));
+  p.position.z=.1;grp.add(p)}
+
+// 中央ホール:モニターと、円に沿って並ぶベンチ
+{const [x,z]=W(478,121);screen(x,23,z+1.5,23.9,14,.3,'大きいモニター','中央ホール');
+ const plank=mat(0x55504a), br=HALL.r*S-1.6;
+ // モニターの反対側(南側)に4つ、左右対称に置く
+ for(const a of[45,65,115,135]){
+   const t=a*Math.PI/180,bx=cx+Math.cos(t)*br,bz=cz+Math.sin(t)*br,g=new T.Group();
+   g.position.set(bx,0,bz);g.rotation.y=Math.atan2(Math.cos(t),Math.sin(t)); // 背もたれを壁側に
+   box(3.6,.14,.7,plank,0,.5,0,0,g);box(3.6,.45,.1,plank,0,.95,.36,0,g);
+   for(const k of[-1.5,1.5]){box(.35,.45,.6,stoneDark,k,.22,0,0,g);box(.12,.6,.1,stoneDark,k,.8,.36,0,g)}
+   world.add(g);
+   for(const k of[-.9,.9])seat(bx+Math.cos(g.rotation.y)*k,bz-Math.sin(g.rotation.y)*k,g.rotation.y);
+   // 斜めのベンチは小さな四角を並べて当たり判定にする
+   for(let k=-1.5;k<=1.5;k+=.5)block(bx-Math.sin(t)*k,bz+Math.cos(t)*k,.6,.6)}}
+
+// 中央ホール:シャンデリア、たいまつ、LEDライト、教卓
+const torchFlames=[];
+{const RH=HALL.r*S, gold=std({color:0xb8943f,emissive:0x3a2c0c}), flameM=new T.MeshBasicMaterial({color:0xffd27a,toneMapped:false});
+ // シャンデリア(モニターの前を避けて左右に4つ)
+ const cand=new T.CylinderGeometry(.07,.07,.5,6), fl=new T.ConeGeometry(.11,.32,6), arm=new T.BoxGeometry(1,.08,.08);
+ const put=(geo,m,x,y,z,p)=>{const o=new T.Mesh(geo,m);o.position.set(x,y,z);p.add(o);return o};
+ for(const [dx,dz] of[[-17,-8],[17,-8],[-17,10],[17,10]]){const c=new T.Group();c.position.set(cx+dx,22,cz+dz);ceil.add(c);
+   put(new T.CylinderGeometry(.06,.06,H_HALL-22,5),iron,0,(H_HALL-22)/2,0,c);put(new T.SphereGeometry(.35,10,8),gold,0,0,0,c);
+   for(const [r,y,n] of[[2.2,-.3,10],[1.2,1,6]]){const t=put(new T.TorusGeometry(r,.09,6,28),gold,0,y,0,c);t.rotation.x=Math.PI/2;
+     for(let i=0;i<n;i++){const a=i/n*Math.PI*2,px=Math.cos(a)*r,pz=Math.sin(a)*r;
+       const s=put(arm,gold,px/2,y,pz/2,c);s.scale.x=r;s.rotation.y=-a;
+       put(cand,plaster,px,y+.3,pz,c);put(fl,flameM,px,y+.72,pz,c)}}}
+ // たいまつ(壁の周り。通路口とモニターの前は空ける)
+ const stick=new T.CylinderGeometry(.09,.06,1,6), cup=new T.CylinderGeometry(.22,.12,.25,8), big=new T.ConeGeometry(.22,.7,7), core=new T.ConeGeometry(.11,.4,6);
+ const haloTex=tex(64,64,g=>{const r=g.createRadialGradient(32,32,2,32,32,32);r.addColorStop(0,'rgba(255,150,50,.75)');r.addColorStop(1,'rgba(255,120,30,0)');g.fillStyle=r;g.fillRect(0,0,64,64)});
+ const haloM=new T.SpriteMaterial({map:haloTex,blending:T.AdditiveBlending,depthWrite:false});
+ const outer=new T.MeshBasicMaterial({color:0xff7a1a,toneMapped:false,transparent:true,opacity:.9});
+ for(const a of[20,32,52,68,90,110,128,168,188,210,230,310,330]){const t=a*Math.PI/180,g=new T.Group();
+   g.position.set(cx+Math.cos(t)*(RH-.9),3.4,cz+Math.sin(t)*(RH-.9));g.rotation.y=Math.atan2(-Math.cos(t),-Math.sin(t));world.add(g); // +z が部屋の中心向き
+   put(stick,trim,0,0,0,g).rotation.x=.3;put(cup,iron,0,.55,.17,g);box(.14,.14,.8,iron,0,0,-.35,0,g);
+   const f=new T.Group();f.position.set(0,.65,.17);g.add(f);put(big,outer,0,.33,0,f);put(core,flameM,0,.22,.12,f);torchFlames.push(f);
+   const h=new T.Sprite(haloM);h.position.set(0,1,.35);h.scale.set(3,3,1);g.add(h)}
+ for(const a of[40,140,220,320]){const t=a*Math.PI/180;light(cx+Math.cos(t)*(RH-3),4.5,cz+Math.sin(t)*(RH-3),0xff9440,22,16)}
+ // 床のLEDライト(白と紫。中央とふち)
+ const white=new T.MeshBasicMaterial({color:0xf2f6ff,toneMapped:false,side:T.DoubleSide}), purple=new T.MeshBasicMaterial({color:0xa24bff,toneMapped:false,side:T.DoubleSide});
+ for(const [r,m] of[[4,white],[5,purple],[RH-4,white],[RH-3,purple]]){const o=put(new T.RingGeometry(r-.12,r+.12,120),m,cx,.04,cz,world);o.rotation.x=-Math.PI/2}
+ light(cx,2.5,cz,0xa46bff,14,14);
+ // 教卓(ベンチの側を正面にする)
+ const wd=mat(0x6e4a2f), wd2=mat(0x46301f);
+ box(2.4,1.05,.9,wd2,cx,.525,cz);box(2.7,.12,1.15,wd,cx,1.12,cz);box(1.9,.75,.06,wd,cx,.55,cz+.48);
+ block(cx,cz,2.7,1.15)}
+
+// 会議室:一枚板の大きな机と、均等に並べた椅子
+{const top=mat(0x6e4a2f), base=mat(0x46301f);
+ function meeting(px,py,w,len,n){const [x,z]=W(px,py);
+   box(w,.14,len,top,x,.78,z);                      // 一枚の天板
+   box(w*.45,.71,len-1.6,base,x,.355,z);            // 中央の一体型の脚
+   shadow(x,z,w*1.4,len*1.15);block(x,z,w,len);
+   for(let i=0;i<n;i++){const cz_=z-len/2+len*(i+.5)/n;
+     for(const s of[-1,1])chair(x+s*(w/2+.65),cz_,s*Math.PI/2,0x8592a6)}
+   chair(x,z-len/2-.65,Math.PI,0x8592a6);chair(x,z+len/2+.65,0,0x8592a6)}
+ meeting(421,391,5,14,5);meeting(524.5,413,4.5,20,7)}
+
+// 図書室:本棚3つと机2台
+{const books=[],dummy=new T.Object3D(),col=new T.Color();
+ function shelf(x,z,len){
+   for(let k=0;k<6;k++)box(len,.08,.9,trim,x,.1+k*.6,z);
+   box(len,3.1,.06,trim,x,1.6,z);for(const s of[-1,1])box(.1,3.1,.92,trim,x+s*len/2,1.6,z);
+   for(const side of[-1,1])for(let k=0;k<5;k++)for(let bx=-len/2+.3;bx<len/2-.3;){const w=.2+rnd()*.15,h=.35+rnd()*.15;if(rnd()<.7)books.push([x+bx,.14+k*.6+h/2,z+side*.24,w*.9,h]);bx+=w}
+   shadow(x,z,len*1.2,2);block(x,z,len,.9)}
+ for(const py of[383,413,443]){const [x,z]=W(276,py);shelf(x,z,9)}
+ const im=new T.InstancedMesh(new T.BoxGeometry(1,1,.34),std({}),books.length);
+ books.forEach((b,i)=>{dummy.position.set(b[0],b[1],b[2]);dummy.scale.set(b[3],b[4],1);dummy.updateMatrix();im.setMatrixAt(i,dummy.matrix);im.setColorAt(i,col.setHSL(rnd(),.25,.25+rnd()*.15))});world.add(im);
+ for(const py of[390,445]){const [x,z]=W(322,py);table(x,z,4,2);chair(x,z-1.7,Math.PI,0x6b4f3a);chair(x,z+1.7,0,0x6b4f3a)}}
+
+// 研究室:実験台2台と薬品棚1つ
+{const glass=std({color:0xbfe0e8,transparent:true,opacity:.35,depthWrite:false});
+ const liquids=[0x39d28d,0xe0a53a,0x3a9be0].map(c=>std({color:c,emissive:c,emissiveIntensity:.35}));
+ const cg=(r0,r1,h)=>new T.CylinderGeometry(r0,r1,h,10);
+ const body=cg(.08,.22,.42), liquid=cg(.14,.2,.15), neck=cg(.1,.12,.32);
+ const put=(geo,m,x,y,z)=>{const o=new T.Mesh(geo,m);o.position.set(x,y,z);world.add(o)};
+ for(const py of[180,246]){const [x,z]=W(765,py);table(x,z,6,1.8,mat(0x6a7074));
+   for(let i=0;i<3;i++){const fx=x-1.8+i*1.8;put(liquid,liquids[i],fx,.91,z);put(body,glass,fx,1.04,z)}}
+ const [x,z0]=W(757,152),z=z0+.6;
+ for(const y of[.9,1.7,2.5]){box(6,.07,.7,metal,x,y,z);for(let i=0;i<6;i++)put(neck,liquids[i%3],x-2.5+i,y+.2,z)}
+ for(const s of[-3,3])box(.08,2.6,.7,metal,x+s,1.3,z);block(x,z,6,.7)}
+
+// 小部屋:ソファと低い机だけ
+{const [x,z]=W(646,374),f=mat(0x4d4360);
+ box(7,.55,1.8,f,x,.4,z);box(7,1,.45,f,x,1,z+.75);for(const s of[-1,1])box(.5,.95,1.8,f,x+s*3.5,.55,z);shadow(x,z,9,3.5);block(x,z,7.5,1.8);
+ for(const k of[-2.2,0,2.2])seat(x+k,z-.2,0);
+ const [tx,tz]=W(646,353);table(tx,tz,3.4,1.6)}
+
+// 開き戸(Fキーで開閉)
+const doorM=mat(0x7b6049), frameM=mat(0x3a3f46), knobGeo=new T.SphereGeometry(.07,8,6);
+for(const d of doors){const [ax,az]=d.a,[bx,bz]=d.b,w=Math.hypot(bx-ax,bz-az),dw=w-.3,g=new T.Group();
+  const ry=-Math.atan2(bz-az,bx-ax);g.position.set(ax,0,az);g.rotation.y=ry;world.add(g); // g の +x が開口の向き
+  for(const px of[.075,w-.075])box(.16,DOOR_H,.4,frameM,px,DOOR_H/2,0,0,g);box(w,.12,.4,frameM,w/2,DOOR_H+.02,0,0,g);
+  const hinge=new T.Group();hinge.position.x=.15;g.add(hinge);
+  box(dw,DOOR_H-.08,.08,doorM,dw/2,(DOOR_H-.08)/2+.02,0,0,hinge);
+  for(const s of[-.09,.09]){const k=new T.Mesh(knobGeo,metal);k.position.set(dw-.14,1.05,s);hinge.add(k)}
+  // 部屋の内側へ開く回転方向
+  const sign_=(Math.sin(ry)*d.n[0]+Math.cos(ry)*d.n[1])>0?-1:1;
+  d.hinge=hinge;d.swing=sign_*Math.PI/2}
+
+// 入口の案内板
+function sign(px,py,y,text,ry){const [x,z]=W(px,py);const t=tex(512,128,(g,w,h)=>{g.fillStyle='#1f2937';g.fillRect(0,0,w,h);g.fillStyle='#fff';g.font='bold 62px sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(text,w/2,h/2+4)});
+  const m=new T.Mesh(new T.PlaneGeometry(1.6,.4),new T.MeshBasicMaterial({map:t,toneMapped:false}));m.position.set(x+Math.sin(ry)*.22,y,z+Math.cos(ry)*.22);m.rotation.y=ry;world.add(m)}
+sign(458.5,376.5,2.6,'会議室１',Math.PI/2);sign(501.5,374.5,2.6,'会議室２',-Math.PI/2);
+sign(328,346.4,4.15,'図書室',0.0+Math.PI);sign(637.65,322.5,2.6,'小部屋',Math.PI);sign(713,208.8,2.6,'研究室',-Math.PI/2);
+
+// 移動
+const player={x:0,z:0},keys={};let yaw=0,pitch=0,top=false,sitting=null; // sitting:立ち上がる位置を覚えておく
+const bar=document.getElementById('bar');
+const spots=[['中央ホール',478,255,0],['会議室１',450,377,90],['会議室２',510,374,-90],['図書室',328,358,180],['研究室',718,209,-90],['小部屋',637,330,180]];
+function go(s){sitting=null;[player.x,player.z]=W(s[1],s[2]);yaw=s[3]*Math.PI/180;pitch=0;setTop(false)}
+spots.forEach(s=>{const b=document.createElement('button');b.textContent=s[0];b.onclick=()=>{go(s);b.blur()};bar.append(b)});
+const topBtn=document.createElement('button');topBtn.textContent='上から見る';bar.append(topBtn);
+function setTop(v){if(v){if(sitting)stand();if(document.pointerLockElement)document.exitPointerLock()}top=v;ceil.visible=!v;renderer.clippingPlanes=v?[new T.Plane(new T.Vector3(0,-1,0),5.2)]:[];hemi.intensity=v?1.8:.9;topBtn.classList.toggle('on',v);topBtn.textContent=v?'歩いて見る':'上から見る'}
+topBtn.onclick=()=>{setTop(!top);topBtn.blur()};
+go(spots[0]);
+// 一番近い扉(2.5m以内)を返す
+const doorMid=d=>[(d.a[0]+d.b[0])/2,(d.a[1]+d.b[1])/2];
+function nearDoor(){if(top)return null;let best=null,bd=2.5;for(const d of doors){const [mx,mz]=doorMid(d),l=Math.hypot(player.x-mx,player.z-mz);if(l<bd){bd=l;best=d}}return best}
+function nearSeat(){if(top)return null;let best=null,bd=1.8;for(const s of seats){const l=Math.hypot(player.x-s.x,player.z-s.z);if(l<bd){bd=l;best=s}}return best}
+// Fキーで行う操作を1つ選ぶ(扉と椅子が両方近いときは近いほう)
+function action(){
+  if(sitting)return {label:'F:立ち上がる',run:stand};
+  const d=nearDoor(),s=nearSeat();
+  const dist=(x,z)=>Math.hypot(player.x-x,player.z-z);
+  if(s&&(!d||dist(s.x,s.z)<dist(...doorMid(d))))return {label:'F:座る',run:()=>sit(s)};
+  if(d)return {label:d.target?'F:扉を閉める':'F:扉を開ける',run:()=>useDoor(d)};
+  return null}
+function sit(s){sitting={s,x:player.x,z:player.z};player.x=s.x;player.z=s.z;yaw=s.yaw;pitch=0}
+function stand(){player.x=sitting.x;player.z=sitting.z;sitting=null}
+function useDoor(d){
+  if(d.target){const [mx,mz]=doorMid(d);if(Math.hypot(player.x-mx,player.z-mz)<.9)return} // 開口の中では閉めない
+  d.target=d.target?0:1}
+const use=()=>{const a=action();if(a)a.run()};
+const useBtn=document.getElementById('use');useBtn.onclick=()=>{use();useBtn.blur()};
+addEventListener('keydown',e=>{if(e.code==='KeyF'&&!e.repeat)use();keys[e.code]=true;if(/^(Arrow|Key[WASD])/.test(e.code))e.preventDefault()});
+addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false});
+document.querySelectorAll('#pad button').forEach(b=>{const k=b.dataset.k;b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);keys[k]=true};b.onpointerup=b.onpointercancel=()=>keys[k]=false});
+const cv=renderer.domElement;let drag=null;cv.tabIndex=0;
+const look=(dx,dy,k)=>{yaw-=dx*k;pitch=Math.max(-1.3,Math.min(1.3,pitch-dy*k))};
+document.addEventListener('mousemove',e=>{if(document.pointerLockElement===cv)look(e.movementX,e.movementY,.0025)});
+cv.addEventListener('pointerdown',e=>{cv.focus();
+  if(document.pointerLockElement===cv)return;
+  if(e.pointerType==='mouse'&&!top&&cv.requestPointerLock){try{const r=cv.requestPointerLock();if(r)r.catch(()=>{})}catch(_){}}drag={id:e.pointerId,x:e.clientX,y:e.clientY};try{cv.setPointerCapture(e.pointerId)}catch(_){}});
+cv.addEventListener('pointermove',e=>{if(document.pointerLockElement===cv||!drag||e.pointerId!==drag.id)return;yaw-=(e.clientX-drag.x)*.0045;pitch=Math.max(-1.3,Math.min(1.3,pitch-(e.clientY-drag.y)*.0045));drag.x=e.clientX;drag.y=e.clientY});
+cv.addEventListener('pointerup',()=>drag=null);cv.addEventListener('pointercancel',()=>drag=null);
+
+const mini=document.getElementById('mini').getContext('2d'),placeEl=document.getElementById('place');
+const MX=x=>150+x*1.95,MZ=z=>110+z*1.95;
+function inside(p,x,z){let r=false;for(let i=0,j=p.length-1;i<p.length;j=i++){const a=p[i],b=p[j];if((a[1]>z)!==(b[1]>z)&&x<(b[0]-a[0])*(z-a[1])/(b[1]-a[1])+a[0])r=!r}return r}
+function drawMap(){mini.setTransform(2,0,0,2,0,0);mini.clearRect(0,0,300,220);mini.strokeStyle='#cbd5e1';mini.lineWidth=2;mini.beginPath();
+  for(const w of walls)if(w.solid){mini.moveTo(MX(w.a[0]),MZ(w.a[1]));mini.lineTo(MX(w.b[0]),MZ(w.b[1]))}mini.stroke();
+  mini.strokeStyle='#fbbf24';mini.beginPath();for(const d of doorSegments()){mini.moveTo(MX(d.a[0]),MZ(d.a[1]));mini.lineTo(MX(d.b[0]),MZ(d.b[1]))}mini.stroke();
+  mini.font='bold 11px sans-serif';mini.textAlign='center';mini.textBaseline='middle';mini.lineWidth=3;mini.strokeStyle='#10151d';mini.fillStyle='#fff';
+  for(const [n,px,py] of[['中央ホール',478,213],['会議室１',419,400],['会議室２',524,450],['図書室',299,413],['研究室',756,213],['小部屋',646,362]]){const [x,z]=W(px,py);mini.strokeText(n,MX(x),MZ(z));mini.fillText(n,MX(x),MZ(z))}
+  mini.save();mini.translate(MX(player.x),MZ(player.z));mini.rotate(-yaw);mini.fillStyle='#fbbf24';mini.beginPath();mini.moveTo(0,-10);mini.lineTo(6,7);mini.lineTo(-6,7);mini.fill();mini.restore()}
+function resize(){const w=view.clientWidth,h=view.clientHeight;renderer.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+
+let last=performance.now(),tick=0;
+window.G={T,scene,cam,player,doors,go,W,yaw:()=>yaw};
+renderer.setAnimationLoop(now=>{
+  const dt=Math.min(.05,(now-last)/1000);last=now;
+  if(keys.ArrowLeft)yaw+=1.8*dt;if(keys.ArrowRight)yaw-=1.8*dt;
+  if(keys.ArrowUp||keys.ArrowDown)pitch=Math.max(-1.3,Math.min(1.3,pitch+(keys.ArrowUp?1.4:-1.4)*dt));
+  let f=(keys.KeyW?1:0)-(keys.KeyS?1:0),s=(keys.KeyD?1:0)-(keys.KeyA?1:0);
+  if((f||s)&&!sitting){const sp=(keys.ShiftLeft||keys.ShiftRight?16:7)*dt/Math.hypot(f,s);
+    player.x+=(-Math.sin(yaw)*f+Math.cos(yaw)*s)*sp;player.z+=(-Math.cos(yaw)*f-Math.sin(yaw)*s)*sp;collide(player)}
+  for(const d of doors){d.open=Math.max(0,Math.min(1,d.open+(d.target?dt:-dt)*2.5));d.hinge.rotation.y=d.swing*d.open}
+  {const a=action();useBtn.hidden=!a;if(a&&useBtn.textContent!==a.label)useBtn.textContent=a.label}
+  for(const f of torchFlames)f.scale.y=1+Math.sin(now/90+f.id)*.12+Math.sin(now/47+f.id*3)*.07;
+  if(top){cam.position.set(0,cam.aspect<1?190:115,.1);cam.lookAt(0,0,0)}
+  else{cam.position.set(player.x,sitting?sitting.s.eye:1.65,player.z);cam.rotation.set(pitch,yaw,0)}
+  if(tick++%12===0){
+    const a=areas.find(a=>inside(a.w,player.x,player.z));placeEl.textContent=a?a.n:'建物の中'}
+  if(tick%3===0)drawMap();window.tickGame&&tickGame(now);renderer.render(scene,cam)});
+}
+</script>
+
+<script src="game.js"></script>
+</body></html>

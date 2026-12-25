@@ -1,6 +1,8 @@
 const http=require('http'),fs=require('fs'),{WebSocketServer}=require('ws');
 const MIN=+process.env.MIN_PLAYERS||8, DAY=+process.env.DAY_MS||240000, rooms={};
-const srv=http.createServer((q,r)=>{const f=q.url.split('?')[0]==='/game.js'?'game.js':'map.html';
+const srv=http.createServer((q,r)=>{const ic=q.url.match(/^\/icons\/([a-z]+)\.png$/);
+ if(ic){const path=__dirname+'/public/icons/'+ic[1]+'.png';if(!fs.existsSync(path)){r.writeHead(404);return r.end()}r.writeHead(200,{'content-type':'image/png'});return fs.createReadStream(path).pipe(r)}
+ const f=q.url.split('?')[0]==='/game.js'?'game.js':'map.html';
  r.writeHead(200,{'content-type':(f.endsWith('js')?'text/javascript':'text/html')+';charset=utf-8'});fs.createReadStream(__dirname+'/public/'+f).pipe(r)});
 const ROLES=['サイエンティスト','記者','ドクター','サイコパス','探偵','市民','市民','市民'];
 const rand=a=>a[Math.random()*a.length|0], mix=a=>a.map(v=>[Math.random(),v]).sort((x,y)=>x[0]-y[0]).map(x=>x[1]);

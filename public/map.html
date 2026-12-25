@@ -14,14 +14,14 @@ canvas{display:block}
 #help{color:var(--mute);font-size:12px;line-height:1.6}
 #map{right:12px;top:12px;width:min(320px,46%);padding:6px}
 #map canvas{width:100%}
-#bar{left:12px;right:12px;bottom:12px;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;background:none;padding:0}
+#bar{left:12px;right:12px;bottom:12px;display:none;flex-wrap:wrap;gap:6px;justify-content:center;background:none;padding:0}
 button{font:inherit;font-size:13px;color:var(--fg);background:var(--panel);border:1px solid #3b4a5e;border-radius:6px;padding:7px 11px;cursor:pointer}
 button:hover,button.on{border-color:var(--accent)}
 button:focus-visible{outline:2px solid var(--accent)}
-#pad{position:absolute;left:12px;bottom:110px;display:none;grid-template-columns:repeat(3,52px);gap:6px}
+#pad{position:absolute;left:12px;bottom:24px;display:none;grid-template-columns:repeat(3,52px);gap:6px}
 #pad button{height:52px;touch-action:none}
 @media (pointer:coarse){#pad{display:grid}}
-#use{position:absolute;left:50%;bottom:64px;transform:translateX(-50%);font-size:15px;white-space:nowrap}
+#use{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);font-size:15px;white-space:nowrap}
 #err{left:50%;top:50%;transform:translate(-50%,-50%);width:80%;max-width:360px}
 </style>
 <div id="view">
@@ -122,7 +122,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio,1.25));
 renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=.9;
 view.prepend(renderer.domElement);
 const scene=new T.Scene(); scene.background=new T.Color(0x05070a);
-const cam=new T.PerspectiveCamera(72,1,0.1,600); cam.rotation.order='YXZ';
+const cam=new T.PerspectiveCamera(62,1,0.1,600); cam.rotation.order='YXZ';
 
 let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
 function tex(w,h,draw,rx=1,ry=1){const c=document.createElement('canvas');c.width=w;c.height=h;draw(c.getContext('2d'),w,h);
@@ -161,6 +161,8 @@ for(const w of walls){
   const m=new T.Mesh(geo,plaster);m.position.set((ax+bx)/2,w.y0+h/2,(az+bz)/2);m.rotation.y=ry;world.add(m);
   if(w.y0===0) box(len+.32,.25,.38,trim,m.position.x,.125,m.position.z,ry);
 }
+// たいまつの角度(通路口がなく、壁がある場所だけ)
+const TORCHES=[25,45,65,115,128,172,190,210,230,310,330];
 // 中央ホール:でこぼこした岩の壁(1つの形状にまとめて軽くする)
 {const [hx,hz]=W(HALL.x,HALL.y), RH=HALL.r*S;
  // 通路口の角度は必ず分割線にする
@@ -171,7 +173,7 @@ for(const w of walls){
  const open=a=>openings.some(o=>{const d=((a-o[0])%360+360)%360;return d<o[1]-o[0]});
  const edge=a=>openings.some(o=>[o[0],o[1]].some(e=>Math.abs((((a-e)%360)+540)%360-180)<.01));
  const grid=angs.map((a,i)=>ys.map(y=>{
-   const flatHere=(edge(a)&&y<=H_COR), bump=flatHere?0:rnd()*(y<3?.15:.3);
+   const flatHere=(edge(a)&&y<=H_COR)||(y<6&&TORCHES.some(v=>Math.abs(((a-v)%360+540)%360-180)<4)), bump=flatHere?0:rnd()*(y<3?.15:.3);
    const jy=(y===0||y===H_HALL||y===H_COR)?0:(rnd()-.5)*.25, t=a*Math.PI/180, r=RH-.1-bump;
    return [hx+Math.cos(t)*r, y+jy, hz+Math.sin(t)*r, a*RH*Math.PI/180/7, (y+jy)/7]}));
  grid[grid.length-1]=grid[0].map(v=>[v[0],v[1],v[2],(348)*RH*Math.PI/180/7,v[4]]); // 一周をつなぐ
@@ -181,7 +183,7 @@ for(const w of walls){
    if(ys[j]<H_COR&&open((angs[i]+angs[i+1])/2))continue;
    const a=grid[i][j],b=grid[i+1][j],c=grid[i+1][j+1],d=grid[i][j+1];tri(a,b,c);tri(a,c,d)}
  const geo=new T.BufferGeometry();geo.setAttribute('position',new T.Float32BufferAttribute(pos,3));geo.setAttribute('uv',new T.Float32BufferAttribute(uvs,2));geo.computeVertexNormals();
- world.add(new T.Mesh(geo,std({map:rockTex(1,1),side:T.DoubleSide,flatShading:true})))}
+ world.add(new T.Mesh(geo,std({map:rockTex(1,1),color:0xb4b9c2,side:T.DoubleSide,flatShading:true})))}
 
 // 床と天井(図面px座標の多角形)
 function flat(pts,y,material,parent,uvScale){
@@ -194,7 +196,7 @@ const rect=(x0,y0,x1,y1)=>[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
 const hallPts=[];for(let a=0;a<360;a+=4)hallPts.push(onHall(a));
 const cor=floorMat(tile('#b9b4aa','#8d887f'),.35);
 const areas=[
- {n:'中央ホール',p:hallPts,h:H_HALL,f:std({map:rockTex(.5,.5),color:0x8c9096,side:T.DoubleSide})},
+ {n:'中央ホール',p:hallPts,h:H_HALL,f:std({map:rockTex(.5,.5),color:0x7a7f88,side:T.DoubleSide})},
  {n:'南の通路',p:[onHall(100.5),[458.5,438],[501.5,438],onHall(78),onHall(89)],h:H_COR,f:cor},
  {n:'南西の通路',p:[onHall(156),[312.3,346.4],[343.4,346.4],onHall(140),onHall(148)],h:H_COR,f:cor},
  {n:'東の通路',p:[onHall(-12),[713,190.8],[713,226.8],[649.1,226.6],[626.2,226.3],onHall(7),onHall(-3)],h:H_COR,f:cor},
@@ -204,7 +206,7 @@ const areas=[
  {n:'図書室',p:rect(251,346.4,346.8,480),h:H_ROOM,f:floorMat(wood,.4)},
  {n:'研究室',p:rect(713,152,800,273.6),h:H_ROOM,f:floorMat(tile('#e4e8ea','#aeb6bb'),.2)},
  {n:'小部屋',p:rect(601.2,322.5,691,392),h:H_ROOM,f:floorMat(wood,.4)}];
-areas.forEach((a,i)=>{flat(a.p,i*.001,a.f,world,.25);flat(a.p,a.h-i*.002,i?ceilMat:std({map:rockTex(.4,.4),side:T.DoubleSide}),ceil,.25);a.w=a.p.map(p=>W(...p))});
+areas.forEach((a,i)=>{flat(a.p,i*.001,a.f,world,.25);flat(a.p,a.h-i*.002,i?ceilMat:std({map:rockTex(.4,.4),color:0x7c8089,side:T.DoubleSide}),ceil,.25);a.w=a.p.map(p=>W(...p))});
 
 // 照明器具。実際の光源は近い器具に割り当てる(軽量化)
 const lamps=[];
@@ -232,7 +234,7 @@ lightAt(421,391,4.2,28,24);lightAt(524.5,413,4.2,28,28);lightAt(299,413,4.2,32,3
 // 通路
 lightAt(480,380,3.8,14,22);lightAt(355,310,3.8,14,22);lightAt(637.6,240,3.8,18,30);
 // 中央ホール
-for(const a of[30,150,270])light(cx+Math.cos(a*Math.PI/180)*14,11,cz+Math.sin(a*Math.PI/180)*14,0xdfe6f0,75,55);
+for(const a of[30,150,270])light(cx+Math.cos(a*Math.PI/180)*14,11,cz+Math.sin(a*Math.PI/180)*14,0xdfe6f0,55,55);
 
 // 影(家具の下の接地感)
 const shadowTex=tex(128,128,(g)=>{const r=g.createRadialGradient(64,64,10,64,64,64);r.addColorStop(0,'rgba(0,0,0,.45)');r.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=r;g.fillRect(0,0,128,128)});
@@ -242,7 +244,7 @@ const block=(x,z,w,d)=>blocks.push([x-w/2,z-d/2,x+w/2,z+d/2]);
 
 const oak=std({map:wood}), dark=mat(0x2b2f36), metal=mat(0xb8bec6);
 const seats=[]; // 座れる場所 {x,z,yaw:座ったときの向き,eye:目の高さ}
-const seat=(x,z,yaw)=>seats.push({x,z,yaw,eye:1.2});
+const seat=(x,z,yaw,h=.55)=>seats.push({x,z,yaw,h});
 function chair(x,z,ry,color=0x394b63){seat(x,z,ry);const c=new T.Group();c.position.set(x,0,z);c.rotation.y=ry;const f=mat(color);
   box(.65,.1,.65,f,0,.5,0,0,c);box(.65,.75,.08,f,0,.95,.3,0,c);box(.4,.45,.4,dark,0,.23,0,0,c);world.add(c);shadow(x,z,1.3,1.3);block(x,z,.6,.6)}
 function table(x,z,w,d,top=oak){box(w,.1,d,top,x,.78,z);for(const sx of[-1,1])for(const sz of[-1,1])box(.12,.75,.12,metal,x+sx*(w/2-.2),.375,z+sz*(d/2-.2));shadow(x,z,w*1.4,d*1.4);block(x,z,w,d)}
@@ -261,7 +263,7 @@ function screen(x,y,z,w,h,tilt,title,sub){const grp=new T.Group();grp.position.s
    box(3.6,.14,.7,plank,0,.5,0,0,g);box(3.6,.45,.1,plank,0,.95,.36,0,g);
    for(const k of[-1.5,1.5]){box(.35,.45,.6,stoneDark,k,.22,0,0,g);box(.12,.6,.1,stoneDark,k,.8,.36,0,g)}
    world.add(g);
-   for(const k of[-.9,.9])seat(bx+Math.cos(g.rotation.y)*k,bz-Math.sin(g.rotation.y)*k,g.rotation.y);
+   for(const k of[-.9,.9])seat(bx+Math.cos(g.rotation.y)*k,bz-Math.sin(g.rotation.y)*k,g.rotation.y,.57);
    // 斜めのベンチは小さな四角を並べて当たり判定にする
    for(let k=-1.5;k<=1.5;k+=.5)block(bx-Math.sin(t)*k,bz+Math.cos(t)*k,.6,.6)}}
 
@@ -282,12 +284,12 @@ const torchFlames=[];
  const haloTex=tex(64,64,g=>{const r=g.createRadialGradient(32,32,2,32,32,32);r.addColorStop(0,'rgba(255,150,50,.75)');r.addColorStop(1,'rgba(255,120,30,0)');g.fillStyle=r;g.fillRect(0,0,64,64)});
  const haloM=new T.SpriteMaterial({map:haloTex,blending:T.AdditiveBlending,depthWrite:false});
  const outer=new T.MeshBasicMaterial({color:0xff7a1a,toneMapped:false,transparent:true,opacity:.9});
- for(const a of[20,32,52,68,90,110,128,168,188,210,230,310,330]){const t=a*Math.PI/180,g=new T.Group();
-   g.position.set(cx+Math.cos(t)*(RH-.9),3.4,cz+Math.sin(t)*(RH-.9));g.rotation.y=Math.atan2(-Math.cos(t),-Math.sin(t));world.add(g); // +z が部屋の中心向き
-   put(stick,trim,0,0,0,g).rotation.x=.3;put(cup,iron,0,.55,.17,g);box(.14,.14,.8,iron,0,0,-.35,0,g);
+ for(const a of TORCHES){const t=a*Math.PI/180,g=new T.Group();
+   g.position.set(cx+Math.cos(t)*(RH-.62),3.4,cz+Math.sin(t)*(RH-.62));g.rotation.y=Math.atan2(-Math.cos(t),-Math.sin(t));world.add(g); // +z が部屋の中心向き
+   put(stick,trim,0,0,0,g).rotation.x=.3;put(cup,iron,0,.55,.17,g);box(.6,1,.12,iron,0,0,-.47,0,g);box(.14,.14,.8,iron,0,0,-.35,0,g);
    const f=new T.Group();f.position.set(0,.65,.17);g.add(f);put(big,outer,0,.33,0,f);put(core,flameM,0,.22,.12,f);torchFlames.push(f);
    const h=new T.Sprite(haloM);h.position.set(0,1,.35);h.scale.set(3,3,1);g.add(h)}
- for(const a of[40,140,220,320]){const t=a*Math.PI/180;light(cx+Math.cos(t)*(RH-3),4.5,cz+Math.sin(t)*(RH-3),0xff9440,22,16)}
+ for(const a of[35,120,220,320]){const t=a*Math.PI/180;light(cx+Math.cos(t)*(RH-3),4.5,cz+Math.sin(t)*(RH-3),0xff9440,22,16)}
  // 床のLEDライト(白と紫。中央とふち)
  const white=new T.MeshBasicMaterial({color:0xf2f6ff,toneMapped:false,side:T.DoubleSide}), purple=new T.MeshBasicMaterial({color:0xa24bff,toneMapped:false,side:T.DoubleSide});
  for(const [r,m] of[[4,white],[5,purple],[RH-4,white],[RH-3,purple]]){const o=put(new T.RingGeometry(r-.12,r+.12,120),m,cx,.04,cz,world);o.rotation.x=-Math.PI/2}
@@ -335,7 +337,7 @@ const torchFlames=[];
 // 小部屋:ソファと低い机だけ
 {const [x,z]=W(646,374),f=mat(0x4d4360);
  box(7,.55,1.8,f,x,.4,z);box(7,1,.45,f,x,1,z+.75);for(const s of[-1,1])box(.5,.95,1.8,f,x+s*3.5,.55,z);shadow(x,z,9,3.5);block(x,z,7.5,1.8);
- for(const k of[-2.2,0,2.2])seat(x+k,z-.2,0);
+ for(const k of[-2.2,0,2.2])seat(x+k,z-.2,0,.68);
  const [tx,tz]=W(646,353);table(tx,tz,3.4,1.6)}
 
 // 開き戸(Fキーで開閉)
@@ -357,10 +359,10 @@ sign(458.5,376.5,2.6,'会議室１',Math.PI/2);sign(501.5,374.5,2.6,'会議室�
 sign(328,346.4,4.15,'図書室',0.0+Math.PI);sign(637.65,322.5,2.6,'小部屋',Math.PI);sign(713,208.8,2.6,'研究室',-Math.PI/2);
 
 // 移動
-const player={x:0,z:0},keys={};let yaw=0,pitch=0,top=false,sitting=null; // sitting:立ち上がる位置を覚えておく
+const player={x:0,z:0},keys={};let yaw=0,pitch=-.22,top=false,charYaw=0,walk=0,swing=0,sitting=null; // sitting:立ち上がる位置を覚えておく
 const bar=document.getElementById('bar');
 const spots=[['中央ホール',478,255,0],['会議室１',450,377,90],['会議室２',510,374,-90],['図書室',328,358,180],['研究室',718,209,-90],['小部屋',637,330,180]];
-function go(s){sitting=null;[player.x,player.z]=W(s[1],s[2]);yaw=s[3]*Math.PI/180;pitch=0;setTop(false)}
+function go(s){sitting=null;[player.x,player.z]=W(s[1],s[2]);yaw=s[3]*Math.PI/180;charYaw=yaw;pitch=-.22;setTop(false)}
 spots.forEach(s=>{const b=document.createElement('button');b.textContent=s[0];b.onclick=()=>{go(s);b.blur()};bar.append(b)});
 const topBtn=document.createElement('button');topBtn.textContent='上から見る';bar.append(topBtn);
 function setTop(v){if(v){if(sitting)stand();if(document.pointerLockElement)document.exitPointerLock()}top=v;ceil.visible=!v;renderer.clippingPlanes=v?[new T.Plane(new T.Vector3(0,-1,0),5.2)]:[];hemi.intensity=v?1.8:.9;topBtn.classList.toggle('on',v);topBtn.textContent=v?'歩いて見る':'上から見る'}
@@ -378,25 +380,65 @@ function action(){
   if(s&&(!d||dist(s.x,s.z)<dist(...doorMid(d))))return {label:'F:座る',run:()=>sit(s)};
   if(d)return {label:d.target?'F:扉を閉める':'F:扉を開ける',run:()=>useDoor(d)};
   return null}
-function sit(s){sitting={s,x:player.x,z:player.z};player.x=s.x;player.z=s.z;yaw=s.yaw;pitch=0}
+function sit(s){sitting={s,x:player.x,z:player.z};player.x=s.x;player.z=s.z;yaw=charYaw=s.yaw;pitch=-.22}
 function stand(){player.x=sitting.x;player.z=sitting.z;sitting=null}
 function useDoor(d){
   if(d.target){const [mx,mz]=doorMid(d);if(Math.hypot(player.x-mx,player.z-mz)<.9)return} // 開口の中では閉めない
   d.target=d.target?0:1}
 const use=()=>{const a=action();if(a)a.run()};
 const useBtn=document.getElementById('use');useBtn.onclick=()=>{use();useBtn.blur()};
-addEventListener('keydown',e=>{if(e.code==='KeyF'&&!e.repeat)use();keys[e.code]=true;if(/^(Arrow|Key[WASD])/.test(e.code))e.preventDefault()});
+addEventListener('keydown',e=>{if(window.uiOpen)return;if(e.code==='KeyF'&&!e.repeat)use();keys[e.code]=true;if(/^(Arrow|Key[WASD])/.test(e.code))e.preventDefault()});
 addEventListener('keyup',e=>keys[e.code]=false);
 addEventListener('blur',()=>{for(const k in keys)keys[k]=false});
 document.querySelectorAll('#pad button').forEach(b=>{const k=b.dataset.k;b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);keys[k]=true};b.onpointerup=b.onpointercancel=()=>keys[k]=false});
 const cv=renderer.domElement;let drag=null;cv.tabIndex=0;
-const look=(dx,dy,k)=>{yaw-=dx*k;pitch=Math.max(-1.3,Math.min(1.3,pitch-dy*k))};
+const look=(dx,dy,k)=>{yaw-=dx*k;pitch=Math.max(-1.1,Math.min(.7,pitch-dy*k))};
 document.addEventListener('mousemove',e=>{if(document.pointerLockElement===cv)look(e.movementX,e.movementY,.0025)});
 cv.addEventListener('pointerdown',e=>{cv.focus();
   if(document.pointerLockElement===cv)return;
   if(e.pointerType==='mouse'&&!top&&cv.requestPointerLock){try{const r=cv.requestPointerLock();if(r)r.catch(()=>{})}catch(_){}}drag={id:e.pointerId,x:e.clientX,y:e.clientY};try{cv.setPointerCapture(e.pointerId)}catch(_){}});
-cv.addEventListener('pointermove',e=>{if(document.pointerLockElement===cv||!drag||e.pointerId!==drag.id)return;yaw-=(e.clientX-drag.x)*.0045;pitch=Math.max(-1.3,Math.min(1.3,pitch-(e.clientY-drag.y)*.0045));drag.x=e.clientX;drag.y=e.clientY});
+cv.addEventListener('pointermove',e=>{if(document.pointerLockElement===cv||!drag||e.pointerId!==drag.id)return;yaw-=(e.clientX-drag.x)*.0045;pitch=Math.max(-1.1,Math.min(.7,pitch-(e.clientY-drag.y)*.0045));drag.x=e.clientX;drag.y=e.clientY});
 cv.addEventListener('pointerup',()=>drag=null);cv.addEventListener('pointercancel',()=>drag=null);
+
+// キャラクター(顔は -z 向き。寸法は指定のデザイン画に合わせる)
+const hero=new T.Group();scene.add(hero);
+const limbs={};
+{const skin=std({color:0x1b1b1d,emissive:0x0d0d10}), white=new T.MeshBasicMaterial({color:0xf2f2f2,toneMapped:false});
+ box(.54,.6,.34,skin,0,.845,0,0,hero);
+ const limb=(name,w,h,d,x,y)=>{const p=new T.Group();p.position.set(x,y,0);hero.add(p);box(w,h,d,skin,0,-h/2,0,0,p);limbs[name]=p};
+ limb('al',.21,.56,.23,-.38,1.125);limb('ar',.21,.56,.23,.38,1.125);
+ limb('ll',.255,.54,.28,-.145,.54);limb('lr',.255,.54,.28,.145,.54);
+ const R_=.295,head=new T.Group();head.position.y=1.425;hero.add(head);
+ head.add(new T.Mesh(new T.SphereGeometry(R_,28,20),skin));
+ // 目と口は頭の丸みに沿わせる
+ const on=(x,y)=>new T.Vector3(x,y,-Math.sqrt(R_*R_-x*x-y*y)-.004);
+ const stroke=(pts,r)=>{const v=pts.map(p=>on(...p));head.add(new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(v),20,r,8),white));
+   for(const q of[v[0],v[v.length-1]]){const m=new T.Mesh(new T.SphereGeometry(r,10,8),white);m.position.copy(q);head.add(m)}};
+ for(const x of[-.105,.105])stroke([[x,-.005],[x,.03],[x,.065]],.03);
+ stroke([[-.125,-.095],[-.07,-.14],[0,-.155],[.07,-.14],[.125,-.095]],.024);}
+const heroShadow=new T.Mesh(new T.PlaneGeometry(1.3,1.3),shadowMat);heroShadow.rotation.x=-Math.PI/2;scene.add(heroShadow);
+const heroLight=new T.PointLight(0xcfd8ff,12,9,1.4);scene.add(heroLight);
+// カメラが壁を突き抜けないように、壁の手前まで寄せる
+function camDistance(ox,oy,oz,dx,dy,dz,max){let best=max;
+  const segs=walls.concat(doorSegments().map(d=>({a:d.a,b:d.b,y0:0})));
+  for(const w of segs){const [ax,az]=w.a,ex=w.b[0]-ax,ez=w.b[1]-az,den=dx*ez-dz*ex;if(Math.abs(den)<1e-8)continue;
+    const t=((ax-ox)*ez-(az-oz)*ex)/den,u=((ax-ox)*dz-(az-oz)*dx)/den;
+    if(t>0&&t<best+.45&&u>=-.03&&u<=1.03&&oy+dy*t>=w.y0-.2)best=Math.min(best,Math.max(.15,t-.45))}
+  return best}
+function updateHero(dt,moving){
+  swing+=((moving?1:0)-swing)*Math.min(1,dt*10);if(moving)walk+=dt*(keys.ShiftLeft||keys.ShiftRight?13:8);
+  const s=Math.sin(walk)*.7*swing;
+  if(sitting){limbs.ll.rotation.x=limbs.lr.rotation.x=Math.PI/2;limbs.al.rotation.x=limbs.ar.rotation.x=.35;hero.position.set(player.x,sitting.s.h+.14-.54,player.z)}
+  else{limbs.ll.rotation.x=s;limbs.lr.rotation.x=-s;limbs.al.rotation.x=-s;limbs.ar.rotation.x=s;hero.position.set(player.x,Math.abs(Math.cos(walk))*.04*swing,player.z)}
+  hero.rotation.y=charYaw;heroShadow.position.set(player.x,.045,player.z);heroShadow.visible=!sitting;
+  heroLight.position.set(player.x+Math.sin(yaw)*1.2,2.6,player.z+Math.cos(yaw)*1.2)}
+function updateCamera(){
+  const oy=sitting?1.35:1.55,cp=Math.cos(pitch),dx=Math.sin(yaw)*cp,dy=-Math.sin(pitch),dz=Math.cos(yaw)*cp;
+  const here=areas.find(a=>inside(a.w,player.x,player.z)),roof=(here?here.h:H_COR)-.25;
+  let d=camDistance(player.x,oy,player.z,dx,dy,dz,4.2);
+  if(dy>0)d=Math.min(d,(roof-oy)/dy);
+  cam.position.set(player.x+dx*d,Math.max(.25,oy+dy*d),player.z+dz*d);cam.rotation.set(pitch,yaw,0);
+  hero.visible=d>.7} // 近すぎるときは視界をふさがないよう隠す
 
 const mini=document.getElementById('mini').getContext('2d'),placeEl=document.getElementById('place');
 const MX=x=>150+x*1.95,MZ=z=>110+z*1.95;
@@ -411,19 +453,23 @@ function resize(){const w=view.clientWidth,h=view.clientHeight;renderer.setSize(
 addEventListener('resize',resize);resize();
 
 let last=performance.now(),tick=0;
-window.G={T,scene,cam,player,doors,go,W,yaw:()=>yaw};
+window.G={T,scene,cam,player,doors,go,W,hero,yaw:()=>charYaw};
 renderer.setAnimationLoop(now=>{
   const dt=Math.min(.05,(now-last)/1000);last=now;
   if(keys.ArrowLeft)yaw+=1.8*dt;if(keys.ArrowRight)yaw-=1.8*dt;
-  if(keys.ArrowUp||keys.ArrowDown)pitch=Math.max(-1.3,Math.min(1.3,pitch+(keys.ArrowUp?1.4:-1.4)*dt));
+  if(keys.ArrowUp||keys.ArrowDown)pitch=Math.max(-1.1,Math.min(.7,pitch+(keys.ArrowUp?1.4:-1.4)*dt));
   let f=(keys.KeyW?1:0)-(keys.KeyS?1:0),s=(keys.KeyD?1:0)-(keys.KeyA?1:0);
-  if((f||s)&&!sitting){const sp=(keys.ShiftLeft||keys.ShiftRight?16:7)*dt/Math.hypot(f,s);
-    player.x+=(-Math.sin(yaw)*f+Math.cos(yaw)*s)*sp;player.z+=(-Math.cos(yaw)*f-Math.sin(yaw)*s)*sp;collide(player)}
+  if((f||s)&&!sitting){const sp=(keys.ShiftLeft||keys.ShiftRight?8:3.5)*dt/Math.hypot(f,s);
+    player.x+=(-Math.sin(yaw)*f+Math.cos(yaw)*s)*sp;player.z+=(-Math.cos(yaw)*f-Math.sin(yaw)*s)*sp;collide(player);
+    // 進む向きへ、なめらかに体を向ける
+    const to=Math.atan2(Math.sin(yaw)*f-Math.cos(yaw)*s,Math.cos(yaw)*f+Math.sin(yaw)*s),diff=Math.atan2(Math.sin(to-charYaw),Math.cos(to-charYaw));
+    charYaw+=diff*Math.min(1,dt*12)}
+  updateHero(dt,!!(f||s)&&!sitting);
   for(const d of doors){d.open=Math.max(0,Math.min(1,d.open+(d.target?dt:-dt)*2.5));d.hinge.rotation.y=d.swing*d.open}
   {const a=action();useBtn.hidden=!a;if(a&&useBtn.textContent!==a.label)useBtn.textContent=a.label}
   for(const f of torchFlames)f.scale.y=1+Math.sin(now/90+f.id)*.12+Math.sin(now/47+f.id*3)*.07;
-  if(top){cam.position.set(0,cam.aspect<1?190:115,.1);cam.lookAt(0,0,0)}
-  else{cam.position.set(player.x,sitting?sitting.s.eye:1.65,player.z);cam.rotation.set(pitch,yaw,0)}
+  if(top){hero.visible=true;cam.position.set(0,cam.aspect<1?190:115,.1);cam.lookAt(0,0,0)}
+  else updateCamera();
   if(tick++%12===0){
     const a=areas.find(a=>inside(a.w,player.x,player.z));placeEl.textContent=a?a.n:'建物の中'}
   if(tick%3===0)drawMap();window.tickGame&&tickGame(now);renderer.render(scene,cam)});

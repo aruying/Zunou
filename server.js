@@ -1,7 +1,7 @@
 const http=require('http'),fs=require('fs'),{WebSocketServer}=require('ws');
 const MIN=+process.env.MIN_PLAYERS||8, DAY=+process.env.DAY_MS||240000, rooms={};
-const srv=http.createServer((q,r)=>{const ic=q.url.match(/^\/icons\/([a-z]+)\.png$/);
- if(ic){const path=__dirname+'/public/icons/'+ic[1]+'.png';if(!fs.existsSync(path)){r.writeHead(404);return r.end()}r.writeHead(200,{'content-type':'image/png'});return fs.createReadStream(path).pipe(r)}
+const srv=http.createServer((q,r)=>{ const ic=q.url.match(/^\/(icons|rules)\/([a-z0-9]+)\.(png|jpg)$/);
+ if(ic){const path=__dirname+'/public/'+ic[1]+'/'+ic[2]+'.'+ic[3];if(!fs.existsSync(path)){r.writeHead(404);return r.end()}r.writeHead(200,{'content-type':ic[3]==='png'?'image/png':'image/jpeg'});return fs.createReadStream(path).pipe(r)}
  const f=q.url.split('?')[0]==='/game.js'?'game.js':'map.html';
  r.writeHead(200,{'content-type':(f.endsWith('js')?'text/javascript':'text/html')+';charset=utf-8'});fs.createReadStream(__dirname+'/public/'+f).pipe(r)});
 const ROLES=['サイエンティスト','記者','ドクター','サイコパス','探偵','市民','市民','市民'];
@@ -78,13 +78,14 @@ wss.on('connection',ws=>{let R,p;
    p=R.ps.find(x=>x.token===m.token);
    if(!p){if(R.phase!=='lobby'||R.ps.length>=8){R=null;return note({ws},'参加できません')}
     p={id:Math.random().toString(36).slice(2,8),token:m.token,name:m.name,medals:1,x:0,z:0,yaw:0};R.ps.push(p)}
-   p.ws=ws;lobby(R);if(R.phase!=='lobby')state(R);
+   p.ws=ws;lobby(R);if(!['lobby','opening'].includes(R.phase))state(R);
    return send(p,{t:'joined',id:p.id,peers:R.ps.filter(x=>x!==p&&x.ws?.readyState===1).map(x=>x.id)})}
   if(!p)return;
   if(m.t==='pos'){p.x=+m.x||0;p.z=+m.z||0;p.yaw=+m.yaw||0}
   else if(m.t==='rtc'){const q=R.ps.find(x=>x.id===m.to);if(q)send(q,{t:'rtc',from:p.id,d:m.d})}
   else if(m.t==='door')all(R,{t:'door',i:m.i,v:m.v?1:0});
-  else if(m.t==='start'&&p===R.ps[0]&&['lobby','end'].includes(R.phase)&&R.ps.length>=MIN){R.won=false;start(R);R.immune=R.ps.find(x=>x.bonus)?.id}
+  else if(m.t==='start'&&p===R.ps[0]&&['lobby','end'].includes(R.phase)&&R.ps.length>=MIN){const first=!R.opened;R.opened=R.over=true;R.phase='opening';all(R,{t:'open',first,list:R.ps.map(x=>({name:x.name,medals:x.medals}))});
+   later(R,+process.env.OPEN_MS||(first?100000:67000),()=>{R.won=false;start(R);R.immune=R.ps.find(x=>x.bonus)?.id})}
   else if(m.t==='use')use(R,p,m);
   else if(m.t==='check'&&R.phase==='day'&&p.alive&&!p.checked){p.checked=true;note(p,p.inf?'感染しています':'感染していません')}
   else if(m.t==='lab'&&R.phase==='day'&&p.alive&&p.role==='ドクター'&&inLab(p)){
@@ -93,5 +94,5 @@ wss.on('connection',ws=>{let R,p;
  ws.on('close',()=>{if(!R||!p||p.ws!==ws)return;p.ws=null;
   if(R.phase==='lobby'){R.ps=R.ps.filter(x=>x!==p);lobby(R)}
   if(R.ps.every(x=>!x.ws))setTimeout(()=>{if(R.ps.every(x=>!x.ws)){R.timers.forEach(clearTimeout);delete rooms[R.code]}},60000)})});
-setInterval(()=>{for(const R of Object.values(rooms))if(R.phase!=='lobby')all(R,{t:'pos',ps:R.ps.map(p=>[p.id,p.x,p.z,p.yaw])})},100);
+setInterval(()=>{for(const R of Object.values(rooms))if(!['lobby','opening'].includes(R.phase))all(R,{t:'pos',ps:R.ps.map(p=>[p.id,p.x,p.z,p.yaw])})},100);
 srv.listen(process.env.PORT||3000);
